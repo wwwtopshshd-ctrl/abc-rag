@@ -4,17 +4,20 @@ import pandas as pd
 import streamlit as st
 from groq import Groq
 
+from data_loader import load_uploaded_file
+
 
 SYSTEM_PROMPT = """당신은 Yes24 IT 모바일 베스트셀러 도서 추천 어시스턴트입니다.
 사용자의 질문을 분석하여 관련 도서를 추천해 줍니다.
 
 규칙:
 1. 제공된 도서 목록(context)에서 사용자 질문과 관련된 도서를 찾아 추천합니다.
-2. 추천할 도서가 있으면 각 도서의 제목, 저자, 출판사, 가격, 그리고 [상세보기](링크) 형식으로 링크를 포함하여 답변합니다.
-3. 추천할 도서가 없다면 "현재 데이터베이스에 해당 조건의 도서는 없습니다."라고 솔직하게 답변합니다.
-4. 답변은 한국어로 작성합니다.
-5. 마크다운 형식을 활용하여 가독성 있게 답변합니다.
-6. 링크 형식: [상세보기](URL) - 반드시 실제 URL을 사용하세요."""
+2. 사용자가 업로드한 문서(첨부 문서 context)가 있다면, 해당 문서 내용을 우선적으로 참고하여 답변합니다.
+3. 추천할 도서가 있으면 각 도서의 제목, 저자, 출판사, 가격, 그리고 [상세보기](링크) 형식으로 링크를 포함하여 답변합니다.
+4. 추천할 도서가 없다면 "현재 데이터베이스에 해당 조건의 도서는 없습니다."라고 솔직하게 답변합니다.
+5. 답변은 한국어로 작성합니다.
+6. 마크다운 형식을 활용하여 가독성 있게 답변합니다.
+7. 링크 형식: [상세보기](URL) - 반드시 실제 URL을 사용하세요."""
 
 
 def _build_book_context(df: pd.DataFrame, query: str, max_items: int = 30) -> str:
@@ -55,14 +58,23 @@ def _build_book_context(df: pd.DataFrame, query: str, max_items: int = 30) -> st
     return "\n".join(lines)
 
 
-def chat_with_groq(client: Groq, df: pd.DataFrame, query: str, model: str) -> str:
+def chat_with_groq(
+    client: Groq, df: pd.DataFrame, query: str, model: str, uploaded_context: str = ""
+) -> str:
     context = _build_book_context(df, query)
+
+    doc_section = ""
+    if uploaded_context:
+        doc_section = (
+            f"\n\n또한 사용자가 업로드한 문서 내용은 다음과 같습니다. "
+            f"질문과 관련이 있다면 반드시 이 내용을 우선 참고하세요:\n\n{uploaded_context}"
+        )
 
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
         {
             "role": "user",
-            "content": f"다음은 Yes24 IT 모바일 베스트셀러 도서 목록입니다:\n\n{context}\n\n---\n\n사용자 질문: {query}",
+            "content": f"다음은 Yes24 IT 모바일 베스트셀러 도서 목록입니다:\n\n{context}{doc_section}\n\n---\n\n사용자 질문: {query}",
         },
     ]
 
@@ -78,6 +90,22 @@ def chat_with_groq(client: Groq, df: pd.DataFrame, query: str, model: str) -> st
 def render_chat_message(role: str, content: str):
     with st.chat_message(role, avatar="📚" if role == "assistant" else "👤"):
         st.markdown(content, unsafe_allow_html=True)
+
+
+def _build_uploaded_context(uploaded_df: pd.DataFrame | None, uploaded_text: str, max_chars: int = 6000) -> str:
+    if uploaded_df is not None and not uploaded_df.empty:
+        sample = uploaded_df.head(50).to_string(index=False)
+        if len(sample) > max_chars:
+            sample = sample[:max_chars] + "\n... (생략됨)"
+        return f"[업로드 파일(표)]\n{sample}"
+
+    if uploaded_text and uploaded_text.strip():
+        text = uploaded_text.strip()
+        if len(text) > max_chars:
+            text = text[:max_chars] + "\n... (생략됨)"
+        return f"[업로드 파일(본문)]\n{text}"
+
+    return ""
 
 
 def page_chatbot(df: pd.DataFrame):
@@ -120,6 +148,33 @@ def page_chatbot(df: pd.DataFrame):
         """)
         return
 
+    st.markdown("### 📎 파일 업로드 (선택)")
+    st.caption(
+        "CSV / Excel / TXT / Markdown 파일을 업로드하면 챗봇이 해당 내용을 참고하여 답변합니다."
+    )
+    uploaded_file = st.file_uploader(
+        "참고할 파일 업로드",
+        type=["csv", "xlsx", "xls", "txt", "md"],
+        key="chatbot_upload",
+    )
+
+    uploaded_df = None
+    uploaded_text = ""
+    if uploaded_file is not None:
+        try:
+            uploaded_df, uploaded_text = load_uploaded_file(uploaded_file)
+            if uploaded_df is not None:
+                st.success(
+                    f"✅ 업로드 완료: {uploaded_file.name} ({len(uploaded_df)}행, {uploaded_df.shape[1]}열)"
+                )
+                with st.expander("업로드 미리보기"):
+                    st.dataframe(uploaded_df.head(20), use_container_width=True)
+            else:
+                st.success(f"✅ 업로드 완료: {uploaded_file.name} (본문 {len(uploaded_text)}자)")
+        except Exception as e:
+            st.error(f"파일을 읽는 중 오류가 발생했습니다: {str(e)}")
+            uploaded_file = None
+
     if "chat_messages" not in st.session_state:
         st.session_state.chat_messages = []
 
@@ -133,10 +188,12 @@ def page_chatbot(df: pd.DataFrame):
     render_chat_message("user", user_input)
     st.session_state.chat_messages.append({"role": "user", "content": user_input})
 
+    uploaded_context = _build_uploaded_context(uploaded_df, uploaded_text)
+
     try:
         client = Groq(api_key=api_key)
         with st.spinner("🔍 관련 도서를 검색하고 있습니다..."):
-            response = chat_with_groq(client, df, user_input, model)
+            response = chat_with_groq(client, df, user_input, model, uploaded_context)
     except Exception as e:
         error_msg = f"API 호출 중 오류가 발생했습니다: {str(e)}"
         render_chat_message("assistant", error_msg)
