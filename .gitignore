@@ -1,0 +1,28 @@
+# Hidden files and folders
+.*
+
+# Virtual environment
+.venv/
+
+# Agent / tooling config
+.agents/
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Office documents (Excel, PowerPoint, Word)
+*.xlsx
+*.xls
+*.pptx
+*.ppt
+*.doc
+*.docx
+
+# Collected data kept local except csv
+data/*.xlsx
+data/*.xls
+data/*.pptx
+data/*.ppt
+data/*.doc
+data/*.docx
